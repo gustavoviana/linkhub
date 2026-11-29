@@ -3,6 +3,8 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { requireTenantApi } from '@/lib/auth/api-guard';
 import { rateLimitResponse } from '@/lib/rate-limit-shared';
 import { auditApp } from '@/lib/tenant/app-audit';
+import { open } from '@/lib/tenant/secret-box';
+import { inspectKeystore } from '../../../../../../../scripts/keystore-crypto.mjs';
 
 // Certificado público da chave de upload, em PEM. É o equivalente a
 // `keytool -export -rfc -alias upload`: o que o provedor manda ao Google ao
@@ -28,7 +30,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 
   const { data } = await auth.admin
     .from('tenant_apps')
-    .select('package_id, keystore_sha256, upload_cert_pem, migration_enabled, migration_pem_downloaded_at')
+    .select(
+      'package_id, keystore_sha256, upload_cert_pem, migration_enabled, migration_pem_downloaded_at, keystore_data, keystore_password, keystore_alias',
+    )
     .eq('tenant_id', id)
     .maybeSingle();
   const app = data as {
@@ -37,6 +41,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     upload_cert_pem: string | null;
     migration_enabled: boolean;
     migration_pem_downloaded_at: string | null;
+    keystore_data: string | null;
+    keystore_password: string | null;
+    keystore_alias: string | null;
   } | null;
 
   if (!app?.keystore_sha256) {
@@ -45,11 +52,34 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       { status: 404 },
     );
   }
+
+  // Keystores criadas antes de o runner devolver o certificado não têm o PEM
+  // guardado. O servidor tem as chaves de cifra, então extrai daqui mesmo,
+  // confere com o SHA-256 e grava — só o certificado público.
   if (!app.upload_cert_pem) {
-    return NextResponse.json(
-      { error: 'O certificado desta chave ainda não foi extraído. Rode scripts/recifrar-keystores.mjs.' },
-      { status: 409 },
-    );
+    const keystore = open(app.keystore_data);
+    const password = open(app.keystore_password);
+    let certPem: string | null = null;
+    if (keystore && password) {
+      try {
+        const info = inspectKeystore(keystore, password, app.keystore_alias ?? 'linkhub');
+        if (info.sha256 === app.keystore_sha256.toUpperCase()) certPem = info.certPem;
+      } catch {
+        certPem = null;
+      }
+    }
+    if (!certPem) {
+      return NextResponse.json(
+        { error: 'Não foi possível extrair o certificado desta chave. Rode scripts/recifrar-keystores.mjs.' },
+        { status: 409 },
+      );
+    }
+    await auth.admin
+      .from('tenant_apps')
+      .update({ upload_cert_pem: certPem } as never)
+      .eq('tenant_id', id)
+      .is('upload_cert_pem', null);
+    app.upload_cert_pem = certPem;
   }
 
   // Confere antes de entregar: o arquivo tem que bater com o SHA-256 da tela.

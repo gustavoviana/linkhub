@@ -86,13 +86,12 @@ export function UploadKeyCard({
             size="sm"
             onClick={download}
             loading={state.kind === 'loading'}
-            disabled={!hasCertificate}
           >
             <Icon name="download" size={14} />
             Baixar certificado de upload (.pem)
           </Button>
           {!hasCertificate && (
-            <span className="text-xs text-fg-3">O certificado desta chave ainda não foi extraído.</span>
+            <span className="text-xs text-fg-3">O certificado é extraído da chave no primeiro download.</span>
           )}
         </div>
       ) : (
