@@ -1,5 +1,6 @@
 import { createAdminClient } from '@/lib/supabase/admin';
-import { asCustomers } from '@/lib/supabase/helpers';
+import { asCustomers, asTenantOrNull } from '@/lib/supabase/helpers';
+import { getAdapterForTenant } from '@/lib/erp';
 import { requireTenantAdmin } from '@/lib/auth/tenant-access';
 import { Card, CardHeader, CardTitle, CardSubtitle } from '@/components/ui/card';
 import { maskCpfCnpj, maskPhone, titleCaseName } from '@/lib/utils';
@@ -19,6 +20,13 @@ export default async function CustomersPage({ params }: { params: Promise<{ id: 
     .order('created_at', { ascending: false })
     .limit(50);
   const customers = asCustomers(data);
+
+  // Com a senha guardada no ERP (IXC), dá para redefinir até de quem nunca
+  // entrou no app: a senha vai para a central do ERP, e o primeiro login usa ela.
+  const { data: tenantData } = await supabase.from('tenants').select('*').eq('id', id).single();
+  const tenant = asTenantOrNull(tenantData);
+  const erpGuardaSenha =
+    tenant?.portal_require_password === true && !!tenant && !!getAdapterForTenant(tenant).updateCustomerPassword;
 
   return (
     <AdminScreen
@@ -72,7 +80,7 @@ export default async function CustomersPage({ params }: { params: Promise<{ id: 
                         tenantId={id}
                         customerId={c.id}
                         customerName={titleCaseName(c.name)}
-                        linked={!!c.user_id}
+                        linked={!!c.user_id || erpGuardaSenha}
                       />
                     </td>
                   </tr>

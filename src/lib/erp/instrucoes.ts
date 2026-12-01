@@ -130,6 +130,11 @@ export const INSTRUCOES: Partial<Record<ErpType, InstrucoesDeIntegracao>> = {
         'comum é a restrição de IP do webservice: a credencial está certa, a tela diz que ' +
         'conectou e mesmo assim nenhum assinante aparece. Use o quadro "Liberação de IP no seu ' +
         'ERP", abaixo, para mandar o pedido pronto ao suporte.',
+      'A API roda com as permissões do grupo do usuário do token, tabela por tabela. A central ' +
+        'precisa consultar Cliente, Contrato (cliente_contrato), Contas a receber (fn_areceber) ' +
+        'e Login RADIUS (radusuarios). Com a senha exigida no login, o grupo também precisa ' +
+        'poder EDITAR Cliente: é assim que o assinante troca a senha pelo app e que o botão ' +
+        '"Redefinir senha" do painel grava a senha nova na central do IXC.',
     ],
   },
 

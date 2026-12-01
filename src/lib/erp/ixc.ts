@@ -646,6 +646,49 @@ export class IxcAdapter implements ErpAdapter {
     return false;
   }
 
+  /**
+   * Troca a senha da central do IXC.
+   *
+   * A edição do IXC é um PUT no registro inteiro: campo que não vai no corpo
+   * pode voltar em branco. Por isso o cadastro é lido de novo, só `senha`
+   * muda, e o resto volta exatamente como veio.
+   *
+   * Com `senha_hotsite_md5` = "S" a central compara MD5. Não há documentação
+   * dizendo se a API aplica o hash ao gravar, então a gravação é conferida
+   * relendo o cadastro: primeiro vai o hash pronto; se o IXC tiver aplicado
+   * o hash de novo, regrava em texto para ele aplicar uma vez só.
+   */
+  async updateCustomerPassword(cpf: string, newPassword: string): Promise<void> {
+    const c = await this.findRawCustomer(cpf);
+    if (!c?.id) throw new Error('IXC cliente: cadastro não encontrado.');
+
+    const usaMd5 = c.senha_hotsite_md5 === 'S';
+    const tentativas = usaMd5
+      ? [crypto.createHash('md5').update(newPassword).digest('hex'), newPassword]
+      : [newPassword];
+
+    for (const valor of tentativas) {
+      await this.put(`cliente/${encodeURIComponent(String(c.id))}`, { ...c, senha: valor });
+      if (await this.verifyCustomerPassword(cpf, newPassword)) return;
+    }
+    throw new Error('IXC cliente: a senha foi enviada, mas o cadastro não ficou com ela.');
+  }
+
+  /** Edição de registro. Mesmo tratamento de recusa do `req`, sem memória. */
+  private async put(resource: string, body: Record<string, unknown>): Promise<void> {
+    const r = await fetch(`${this.baseUrl}/webservice/v1/${resource}`, {
+      method: 'PUT',
+      headers: { Authorization: this.auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(IXC_TIMEOUT_MS),
+    });
+    if (!r.ok) throw new Error(`IXC ${resource} ${r.status}: ${await r.text()}`);
+    const payload = await r.json().catch(() => null);
+    const recusa = motivoDaRecusa(payload);
+    if (recusa) throw new Error(`IXC ${resource}: ${recusa}`);
+  }
+
   async findCustomerByCpf(cpf: string): Promise<ErpCustomer | null> {
     const c = await this.findRawCustomer(cpf);
     if (!c) return null;
@@ -709,25 +752,7 @@ export class IxcAdapter implements ErpAdapter {
       filters.grid_param = JSON.stringify([{ TB: 'fn_areceber.status', OP: '=', P: 'A' }]);
     }
     const data = await this.req<IxcListResponse<any>>('fn_areceber', filters);
-    return (data.registros ?? []).map((f) => {
-      const due = toIsoDate(f.data_vencimento);
-      const emitted = toIsoDate(f.data_emissao);
-      return {
-        externalId: String(f.id),
-        contractExternalId,
-        dueDate: due,
-        // Mês de referência é o do vencimento: é como o assinante lê a conta.
-        referenceMonth: due ? `${due.slice(0, 7)}-01` : emitted,
-        amountCents: Math.round(Number(f.valor ?? 0) * 100),
-        status: this.mapInvoiceStatus(f.status, due),
-        pixCopyPaste: f.pix_copia_cola || undefined,
-        boletoLine: f.linha_digitavel || undefined,
-        boletoPdfUrl: f.url_boleto || undefined,
-        nfeUrl: f.url_nfse || undefined,
-        paidAt: toIsoDate(f.data_pagamento) || undefined,
-        paidAmountCents: f.valor_recebido ? Math.round(Number(f.valor_recebido) * 100) : undefined,
-      };
-    });
+    return (data.registros ?? []).map((f) => this.mapearFatura(f, contractExternalId));
   }
 
   /** O cliente dono de um contrato, para as consultas indexadas por cliente. */
@@ -1041,17 +1066,34 @@ export class IxcAdapter implements ErpAdapter {
     });
     const f = data.registros?.[0];
     if (!f) return null;
+    return this.mapearFatura(f, String(f.id_contrato ?? ''));
+  }
+
+  /**
+   * Uma linha do fn_areceber no modelo da central. Lista e consulta avulsa
+   * passam por aqui — a consulta avulsa (a que confere se o Pix caiu) mapeava
+   * por conta própria e não trazia nem a data do pagamento.
+   */
+  private mapearFatura(f: any, contractExternalId: string): ErpInvoice {
     const due = toIsoDate(f.data_vencimento);
+    const emitted = toIsoDate(f.data_emissao);
+    const valor = Number(f.valor ?? 0);
+    const recebido = Number(pick(f, 'valor_recebido', 'pagamento_valor') ?? 0);
+    const pagoEm = pick(f, 'pagamento_data', 'data_pagamento', 'baixa_data');
     return {
       externalId: String(f.id),
-      contractExternalId: String(f.id_contrato),
+      contractExternalId,
       dueDate: due,
-      amountCents: Math.round(Number(f.valor ?? 0) * 100),
-      // Sem a data, "vencida" viraria "em aberto" — é a data que decide.
-      status: this.mapInvoiceStatus(f.status, due),
+      // Mês de referência é o do vencimento: é como o assinante lê a conta.
+      referenceMonth: due ? `${due.slice(0, 7)}-01` : emitted,
+      amountCents: Math.round(valor * 100),
+      status: this.mapInvoiceStatus(f, due),
       pixCopyPaste: f.pix_copia_cola || undefined,
       boletoLine: f.linha_digitavel || undefined,
       boletoPdfUrl: f.url_boleto || undefined,
+      nfeUrl: f.url_nfse || undefined,
+      paidAt: pagoEm ? toIsoDate(pagoEm) || undefined : undefined,
+      paidAmountCents: recebido > 0 ? Math.round(recebido * 100) : undefined,
     };
   }
 
@@ -1079,20 +1121,31 @@ export class IxcAdapter implements ErpAdapter {
     }
   }
 
-  private mapInvoiceStatus(s: string, dueDate?: string): ErpInvoice['status'] {
-    // IXC: A=Aberta, R=Recebida, C=Cancelada. O IXC não marca "vencida" —
-    // quem decide é a data, e é essa distinção que a central mostra.
-    switch (s) {
-      case 'R': return 'paid';
-      case 'C': return 'cancelled';
-      default: {
-        if (!dueDate) return 'open';
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const [y, m, d] = dueDate.split('-').map(Number);
-        const due = new Date(y!, (m ?? 1) - 1, d ?? 1);
-        return due < today ? 'overdue' : 'open';
-      }
-    }
+  private mapInvoiceStatus(f: any, dueDate?: string): ErpInvoice['status'] {
+    // IXC: A=Aberta, R=Recebida, P=Parcial, C=Cancelada. O IXC não marca
+    // "vencida" — quem decide é a data, e é essa distinção que a central mostra.
+    const s = String(f.status ?? '').toUpperCase();
+    if (s === 'R') return 'paid';
+    if (s === 'C') return 'cancelled';
+
+    // Só o `R` contava como pago, e a fatura quitada continuava "pendente" na
+    // central: a baixa pelo gateway (Pix, cartão) zera o `valor_aberto` e
+    // registra o recebido antes — ou sem — o status virar `R`. O saldo é a
+    // resposta mais fiel ao que o assinante pagou.
+    const valor = Number(f.valor ?? 0);
+    const aberto = f.valor_aberto === undefined || f.valor_aberto === null || f.valor_aberto === ''
+      ? null
+      : Number(f.valor_aberto);
+    const recebido = Number(pick(f, 'valor_recebido', 'pagamento_valor') ?? 0);
+    if (valor > 0 && aberto !== null && aberto <= 0.009 && recebido > 0) return 'paid';
+    if (valor > 0 && recebido >= valor - 0.009) return 'paid';
+    if (s === 'P' || recebido > 0) return 'partial';
+
+    if (!dueDate) return 'open';
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const [y, m, d] = dueDate.split('-').map(Number);
+    const due = new Date(y!, (m ?? 1) - 1, d ?? 1);
+    return due < today ? 'overdue' : 'open';
   }
 }

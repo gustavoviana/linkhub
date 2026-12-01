@@ -37,7 +37,15 @@ export async function POST() {
   } | null;
   if (!alvo?.external_id) return NextResponse.json({ atualizado: false });
 
-  if (!precisaAtualizar(alvo.last_synced_at)) {
+  // Com conta em aberto o intervalo é curto: é o assinante que acabou de
+  // pagar e voltou para ver a fatura baixada.
+  const { count: emAberto } = await admin
+    .from('invoices')
+    .select('id', { count: 'exact', head: true })
+    .eq('contract_id', alvo.id)
+    .in('status', ['open', 'overdue', 'partial']);
+
+  if (!precisaAtualizar(alvo.last_synced_at, (emAberto ?? 0) > 0)) {
     return NextResponse.json({ atualizado: false });
   }
 

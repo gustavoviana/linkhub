@@ -10,6 +10,7 @@ import { usePortalRuntime } from '@/components/portal/runtime';
 import { ScreenHeader } from '@/components/portal/shell';
 import { initials } from '@/components/portal/ui';
 import { PushSetting } from '@/components/portal/push-setting';
+import { PasswordSetting } from '@/components/portal/password-setting';
 
 export function AccountScreen({
   tenant,
@@ -93,6 +94,13 @@ export function AccountScreen({
         {customer.email && <Line t={t} label="E-mail" value={customer.email} />}
         {customer.phone && <Line t={t} label="Telefone" value={maskPhone(customer.phone)} />}
       </Card>
+
+      {/* Sem senha no login (modo só-CPF) não há o que trocar. */}
+      {tenant.portal_require_password === true && (
+        <Card t={t}>
+          <PasswordSetting t={t} tenantId={tenant.id} />
+        </Card>
+      )}
 
       {chavePush && (
         <Card t={t}>

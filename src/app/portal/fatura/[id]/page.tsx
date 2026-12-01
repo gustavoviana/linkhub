@@ -5,6 +5,7 @@ import { getAdapterForTenant } from '@/lib/erp';
 import { PortalShell } from '@/components/portal/shell';
 import { InvoiceScreen } from '@/components/portal/invoice-screen';
 import { pixQrDataUrl } from '@/lib/portal/pix-qr';
+import { PaymentWatcher } from '@/components/portal/payment-watcher';
 import { InvoiceHeader } from './invoice-header';
 import type { Invoice, Plan } from '@/lib/supabase/types';
 
@@ -57,6 +58,7 @@ export default async function InvoiceDetail({ params }: { params: Promise<{ id: 
   return (
     <PortalShell tenant={tenant} customer={customer}>
       <InvoiceHeader tenant={tenant} />
+      {record.status !== 'paid' && record.status !== 'cancelled' && <PaymentWatcher invoiceId={record.id} />}
       <InvoiceScreen tenant={tenant} invoice={record} plan={plan as Plan | null} />
     </PortalShell>
   );

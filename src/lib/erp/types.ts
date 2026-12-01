@@ -149,6 +149,12 @@ export interface ErpAdapter {
    */
   verifyCustomerPassword?(cpf: string, password: string): Promise<boolean | null>;
 
+  /**
+   * Grava uma senha nova na central do próprio ERP, para o assinante trocar
+   * pelo app a mesma senha que usa lá. Lança erro quando o ERP recusa.
+   */
+  updateCustomerPassword?(cpf: string, newPassword: string): Promise<void>;
+
   /** Opcionais: nem todo ERP expõe. A central esconde o bloco quando faltam. */
   getConnection?(contractExternalId: string): Promise<ErpConnection | null>;
   getUsage?(contractExternalId: string, range?: ErpUsageRange, login?: string): Promise<ErpUsagePoint[]>;
